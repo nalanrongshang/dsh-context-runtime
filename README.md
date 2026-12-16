@@ -1,6 +1,6 @@
 # DSH Context Runtime
 
-**版本：0.3.0-alpha.1｜2026-12-16**
+**版本：0.3.0-alpha.2｜2026-12-16**
 
 这是一个面向 DSH 的非记忆运行时插件：它不保存长期用户偏好或项目知识（那由单独的 `dsh-memory` 会话/插件负责），而是负责：
 
@@ -74,12 +74,12 @@ $dsh = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\
 
 ### 状态与数据位置
 
-- 任务状态：`%LOCALAPPDATA%\DSH-Context-Runtime\projects\<projectKey>\state.json`
+- 任务状态：`%LOCALAPPDATA%\DSH-Context-Runtime\sessions\<sessionKey>\projects\<projectKey>\state.json`
 - 事件：同目录 `events.jsonl`
-- 外置工具原文：`%LOCALAPPDATA%\DSH-Context-Runtime\observations\<projectKey>\ctx_*.json`
+- 外置工具原文：`%LOCALAPPDATA%\DSH-Context-Runtime\sessions\<sessionKey>\observations\<projectKey>\ctx_*.json`
 - 可用环境变量 `DSH_CONTEXT_RUNTIME_ROOT` 改变根目录。
 
-状态按工作区隔离；工具原文只允许同工作区 `ctx_` 引用回读，不接受外部路径或跨工作区引用。
+**状态按「工作区 + 会话」隔离**：同一个工作区里新开的空会话不会继承另一个会话的工作项、证据或工作集，避免在空会话里说“继续”时误接另一个对话的任务。工具原文只允许同一会话/工作区 `ctx_` 引用回读，不接受外部路径或跨会话引用。跨会话接续应作为后续显式的“恢复任务”操作，而不是自动共享状态。
 
 ## 上下文与缓存机制
 
@@ -127,13 +127,14 @@ $dsh = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\
 npm test
 ```
 
-结果：11/11 通过（含自动依赖发现、测试绑定、UI bundle、只读状态 RPC、检查信任审批和旧状态迁移）。覆盖：
+结果：13/13 通过（含自动依赖发现、测试绑定、UI bundle、只读状态 RPC、检查信任审批、旧状态迁移和同工作区跨会话隔离）。覆盖：
 
 - 要求变化只使相关工作项与传递依赖变为 `stale`，无关工作项仍 `verified`；
 - 工作项 spec 变化使自身及依赖失效；模型不能直接设置 `verified`；
 - 工作集确定性、有长度上限；
 - 大型文本外置、`grep`/`lines`/分页回读与原文完全一致；
 - 只读状态 RPC 与客户端状态胶囊注册；
+- 同一工作区不同会话的状态隔离：空会话看到空工作集，不继承另一会话任务；
 - 仓库测试自动受信任、模型自定义检查必须经宿主批准，旧状态检查默认不信任；
 - 本地 JS/Python 导入自动推断工作项依赖，需求变化沿自动依赖传播失效；
 - 被工作项源码导入的测试文件进入产物清单，测试文件变化使证据陈旧。

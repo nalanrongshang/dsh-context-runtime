@@ -36,7 +36,9 @@ function lastAssistant(messages) { const i = messages.findLastIndex((m) => m.rol
     fibers.push(await ctx.plugin({ name: 'dependency-live-counter', inject: ['llm'], apply(c) { c.on('llm/stream', (req, next) => { const stream = next(); return (async function* () { for await (const chunk of stream) { if (chunk.type === 'usage') usage.push({ ...chunk.usage }); yield chunk; } })(); }); } }));
     fibers.push(await ctx.plugin(plugin, { storageRoot }));
     ctx.on('tools/result', (exec, result) => tools.push({ name: exec.name, isError: Boolean(result?.isError) }));
-    const handle = await ctx.agents.create({ sessionId: `dependency-live-${Date.now()}`, meta: { cwd: workspace }, agentOptions: { provider: route.publicInfo.provider, model: route.publicInfo.model, maxTokens: 4096 } });
+    const sessionId = `dependency-live-${Date.now()}`;
+    const sessionOptions = { storageRoot: store.sessionStorageRoot(storageRoot, sessionId) };
+    const handle = await ctx.agents.create({ sessionId, meta: { cwd: workspace }, agentOptions: { provider: route.publicInfo.provider, model: route.publicInfo.model, maxTokens: 4096 } });
     async function turn(text) {
       let timer;
       try {
@@ -48,9 +50,9 @@ function lastAssistant(messages) { const i = messages.findLastIndex((m) => m.rol
       return lastAssistant(handle.agent.session.deriveMessages());
     }
     const firstText = await turn('请用 dsh-context-runtime 管理这个任务：先用 work_plan 建立 R1（src/a.js 的值为 one）、R2（src/b.js 依赖 src/a.js 并得到 one-b）、W1（路径 src/a.js，检查 node tests/test-a.cjs）和 W2（路径 src/b.js，检查 node tests/test-b.cjs）。不要手写 dependsOn；然后调用 work_verify 验证两个工作项。现有代码已经满足要求，不需要改文件。');
-    const first = store.loadState(workspace, { storageRoot });
+    const first = store.loadState(workspace, sessionOptions);
     const secondText = await turn('需求变更：只把 R1 改成“src/a.js 的值必须是 two”。现在不要修改文件，也不要重新验证；只调用 work_plan 更新 R1，让我看到依赖传播结果。');
-    const second = store.loadState(workspace, { storageRoot });
+    const second = store.loadState(workspace, sessionOptions);
     const summary = { runId: path.basename(runDir), route: route.publicInfo, first: { finalText: firstText, workItems: first?.workItems.map((w) => ({ id: w.id, status: w.status, explicitDependsOn: w.dependsOn, inferredDependsOn: w.inferredDependsOn, inferredTestPaths: w.inferredTestPaths })) }, second: { finalText: secondText, requirements: second?.requirements.map((r) => ({ id: r.id, version: r.version, text: r.text })), workItems: second?.workItems.map((w) => ({ id: w.id, status: w.status, explicitDependsOn: w.dependsOn, inferredDependsOn: w.inferredDependsOn })), evidence: second?.evidence.map((e) => ({ id: e.id, workItemId: e.workItemId, status: e.status, invalidatedAt: e.invalidatedAt || null })) }, tools, usage };
     fs.writeFileSync(path.join(runDir, 'summary.json'), JSON.stringify(summary, null, 2));
     console.log(JSON.stringify(summary, null, 2));

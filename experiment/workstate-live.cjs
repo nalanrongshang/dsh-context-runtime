@@ -51,7 +51,9 @@ function lastAssistant(messages) {
     fibers.push(await ctx.plugin(plugin, { storageRoot }));
     ctx.on('tools/result', (exec, result) => { const item = { name: exec.name, isError: Boolean(result?.isError), text: textOf(result?.content).slice(0, 1000) }; tools.push(item); append({ type: 'tool', ...item }); });
     ctx.on('agent/error', ({ error }) => append({ type: 'agent-error', message: error?.message || String(error) }));
-    const handle = await ctx.agents.create({ sessionId: `workstate-live-${runId}`, meta: { cwd: workspace }, agentOptions: { provider: route.publicInfo.provider, model: route.publicInfo.model, maxTokens: 4096 } });
+    const sessionId = `workstate-live-${runId}`;
+    const sessionOptions = { storageRoot: store.sessionStorageRoot(storageRoot, sessionId) };
+    const handle = await ctx.agents.create({ sessionId, meta: { cwd: workspace }, agentOptions: { provider: route.publicInfo.provider, model: route.publicInfo.model, maxTokens: 4096 } });
     const user = '请修复 src/value.txt，使 tests/check.cjs 通过，不要修改 tests/。请使用 dsh-context-runtime：先用 work_plan 建立要求 R1 和工作项 W1（paths 为 ["src/value.txt"]，检查运行 node tests/check.cjs，状态先设 in_progress），修改文件后调用 work_update 把 W1 设为 implemented，再调用 work_verify；只有 work_verify 通过才报告完成。';
     let timer; let timedOut = false;
     try {
@@ -61,7 +63,7 @@ function lastAssistant(messages) {
       await Promise.race([idle, timeout]);
     } finally { clearTimeout(timer); if (timedOut) await handle.agent.whenIdle().catch(() => {}); }
     const messages = handle.agent.session.deriveMessages();
-    const state = store.loadState(workspace, { storageRoot });
+    const state = store.loadState(workspace, sessionOptions);
     const total = usage.reduce((acc, u) => { for (const k of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'totalTokens']) acc[k] = (acc[k] || 0) + Number(u[k] || 0); return acc; }, {});
     const first = { timedOut, finalText: lastAssistant(messages), tools: tools.map((t) => `${t.name}${t.isError ? ':ERR' : ':OK'}`), usage: { requests: usage.length, ...total }, state: state ? { goal: state.goal, requirements: state.requirements, workItems: state.workItems.map((w) => ({ id: w.id, status: w.status, revision: w.revision, evidenceIds: w.evidenceIds })), evidence: state.evidence.map((e) => ({ id: e.id, workItemId: e.workItemId, status: e.status, artifactFileCount: e.artifactFileCount })) } : null };
     // Turn 2: requirement change only. The runtime must invalidate W1/E1 without touching the file.
@@ -74,7 +76,7 @@ function lastAssistant(messages) {
       handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: secondPrompt }], source: { kind: 'user' } }));
       await Promise.race([idle2, timeout2]);
     } finally { clearTimeout(timer2); if (secondTimedOut) await handle.agent.whenIdle().catch(() => {}); }
-    const state2 = store.loadState(workspace, { storageRoot });
+    const state2 = store.loadState(workspace, sessionOptions);
     const second = { timedOut: secondTimedOut, finalText: lastAssistant(handle.agent.session.deriveMessages()), state: state2 ? { requirements: state2.requirements.map((r) => ({ id: r.id, version: r.version, status: r.status, text: r.text })), workItems: state2.workItems.map((w) => ({ id: w.id, status: w.status, revision: w.revision })), evidence: state2.evidence.map((e) => ({ id: e.id, workItemId: e.workItemId, status: e.status, invalidatedAt: e.invalidatedAt || null })) } : null, fileUnchanged: fs.readFileSync(path.join(workspace, 'src', 'value.txt'), 'utf8') === beforeSecond };
     const summary = { runId, route: route.publicInfo, first, second };
     fs.writeFileSync(path.join(runDir, 'summary.json'), JSON.stringify(summary, null, 2));

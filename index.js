@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   canonicalWorkspace, defaultStorageRoot, loadState, applyPlan, updateWorkItem,
-  buildWorkingSet, workingStateSummary, stateFile, projectKey,
+  buildWorkingSet, workingStateSummary, stateFile, projectKey, sessionStorageRoot,
 } from './src/store.js';
 import { verifyWorkItems } from './src/verify.js';
 import { archiveObservation, readObservation } from './src/archive.js';
@@ -44,11 +44,15 @@ function workspaceFromSessionId(ctx, sessionsService, sessionId) {
 export function apply(ctx, config = {}) {
   const storageRoot = config.storageRoot || defaultStorageRoot();
   const archiveMaxBytes = Number.isInteger(config.archiveMaxBytes) && config.archiveMaxBytes > 0 ? config.archiveMaxBytes : undefined;
-  const options = { storageRoot };
+  // Work state is scoped by (workspace, session). A workspace merely being open must
+  // never leak another conversation's work items into a new session.
+  const optionsForSession = (sessionId) => ({ storageRoot: sessionStorageRoot(storageRoot, sessionId) });
   const getContext = (agent) => {
     const root = workspaceOf(ctx, agent);
     if (!root || !fs.existsSync(root)) return null;
-    return { root, state: stateFor(root, options) };
+    const currentSessionId = typeof agent?.session?.id === 'string' && agent.session.id ? agent.session.id : 'default';
+    const options = optionsForSession(currentSessionId);
+    return { root, sessionId: currentSessionId, options, state: stateFor(root, options) };
   };
   const whenWorkspace = ({ agent }) => Boolean(getContext(agent));
   const sessionId = (exec) => exec.agent?.session?.id ?? 'unknown';
@@ -113,7 +117,7 @@ export function apply(ctx, config = {}) {
       const current = getContext(exec.agent);
       if (!current) return JSON.stringify({ status: 'blocked', reason: 'no_workspace' });
       try {
-        const result = applyPlan(current.root, current.state, args, { source: 'model', sessionId: sessionId(exec) }, options);
+        const result = applyPlan(current.root, current.state, args, { source: 'model', sessionId: sessionId(exec) }, current.options);
         return JSON.stringify({ status: result.status, workingSet: result.workingSet, summary: workingStateSummary(current.root, result.state) });
       } catch (error) { return JSON.stringify({ status: 'error', error: error?.message || String(error) }); }
     },
@@ -139,7 +143,7 @@ export function apply(ctx, config = {}) {
       const current = getContext(exec.agent);
       if (!current) return JSON.stringify({ status: 'blocked', reason: 'no_workspace' });
       try {
-        const result = updateWorkItem(current.root, current.state, args, { source: 'model', sessionId: sessionId(exec) }, options);
+        const result = updateWorkItem(current.root, current.state, args, { source: 'model', sessionId: sessionId(exec) }, current.options);
         return JSON.stringify({ status: result.status, workingSet: result.workingSet, summary: workingStateSummary(current.root, result.state) });
       } catch (error) { return JSON.stringify({ status: 'error', error: error?.message || String(error) }); }
     },
@@ -159,7 +163,7 @@ export function apply(ctx, config = {}) {
       const current = getContext(exec.agent);
       if (!current) return JSON.stringify({ status: 'blocked', reason: 'no_workspace' });
       try {
-        const result = verifyWorkItems(current.root, current.state, args, { source: 'model', sessionId: sessionId(exec) }, options);
+        const result = verifyWorkItems(current.root, current.state, args, { source: 'model', sessionId: sessionId(exec) }, current.options);
         return JSON.stringify({ status: result.status, results: result.results, workingSet: result.workingSet });
       } catch (error) { return JSON.stringify({ status: 'error', error: error?.message || String(error) }); }
     },
@@ -178,9 +182,9 @@ export function apply(ctx, config = {}) {
       exec.signal?.throwIfAborted();
       const current = getContext(exec.agent);
       if (!current) return JSON.stringify({ status: 'empty', reason: 'no_workspace' });
-      if (!current.state) return JSON.stringify({ status: 'empty', hint: '尚未建立任务工作项；对多步任务先调用 work_plan。', statePath: stateFile(storageRoot, current.root) });
+      if (!current.state) return JSON.stringify({ status: 'empty', hint: '尚未建立任务工作项；对多步任务先调用 work_plan。', statePath: stateFile(current.options.storageRoot, current.root) });
       if (args?.full) return JSON.stringify({ status: 'ok', state: current.state, workingSet: buildWorkingSet(current.state) });
-      return JSON.stringify({ status: 'ok', summary: workingStateSummary(current.root, current.state), workingSet: buildWorkingSet(current.state), statePath: stateFile(storageRoot, current.root) });
+      return JSON.stringify({ status: 'ok', summary: workingStateSummary(current.root, current.state), workingSet: buildWorkingSet(current.state), statePath: stateFile(current.options.storageRoot, current.root) });
     },
   }, { when: whenWorkspace });
 
@@ -205,7 +209,7 @@ export function apply(ctx, config = {}) {
       exec.signal?.throwIfAborted();
       const current = getContext(exec.agent);
       if (!current) return JSON.stringify({ status: 'blocked', reason: 'no_workspace' });
-      try { return readObservation(storageRoot, current.root, args); }
+      try { return readObservation(current.options.storageRoot, current.root, args); }
       catch (error) { return JSON.stringify({ status: 'error', error: error?.message || String(error) }); }
     },
   }, { when: whenWorkspace });
@@ -240,7 +244,8 @@ export function apply(ctx, config = {}) {
   if (typeof ctx.inject === 'function') {
     ctx.inject(['connection', 'sessions'], (scope) => {
       const handle = createContextRuntimeApi({
-        options,
+        options: { storageRoot },
+        resolveOptions: (sessionId) => optionsForSession(sessionId),
         resolveWorkspace: (sessionId) => workspaceFromSessionId(ctx, scope.sessions, sessionId),
       });
       const serve = async (request) => {
@@ -272,7 +277,7 @@ export function apply(ctx, config = {}) {
     const current = getContext(exec.agent);
     if (!current) return decision;
     try {
-      const saved = archiveObservation(storageRoot, current.root, exec.name, text, archiveMaxBytes ? { maxBytes: archiveMaxBytes } : {});
+      const saved = archiveObservation(current.options.storageRoot, current.root, exec.name, text, archiveMaxBytes ? { maxBytes: archiveMaxBytes } : {});
       if (!saved) return decision;
       return { ...decision, content: [{ type: 'text', text: saved.capsule }] };
     } catch { return decision; }

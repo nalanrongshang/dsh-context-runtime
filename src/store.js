@@ -15,6 +15,10 @@ export function sha256(value) { return crypto.createHash('sha256').update(value)
 export function nowIso() { return new Date().toISOString(); }
 export function canonicalWorkspace(workspace) { return fs.realpathSync.native(path.resolve(workspace)); }
 export function projectKey(root) { return sha256(root.toLowerCase()).slice(0, 24); }
+export function sessionStorageRoot(baseStorageRoot, sessionId) {
+  const id = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : 'default';
+  return path.join(baseStorageRoot, 'sessions', sha256(id).slice(0, 24));
+}
 export function defaultStorageRoot() { return process.env.DSH_CONTEXT_RUNTIME_ROOT || DEFAULT_STORAGE_ROOT; }
 export function projectDir(storageRoot, root) {
   let resolved = path.resolve(root);

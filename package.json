@@ -1,6 +1,6 @@
 {
   "name": "dsh-context-runtime",
-  "version": "0.3.0-alpha.1",
+  "version": "0.3.0-alpha.2",
   "private": true,
   "type": "module",
   "description": "DSH 工作项有效性、可信检查与上下文编译实验性运行时",
