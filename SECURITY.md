@@ -1,9 +1,10 @@
-# Security Policy
+# 安全说明
 
-This is a local prototype, not an OS-level sandbox. Report vulnerabilities privately to the repository maintainers; do not publish exploit details before a fix is available.
+这是一个本地实验原型，不是操作系统级沙箱。发现安全问题时请私下联系维护者，修复前不要公开利用细节。
 
-Important boundaries:
-- `work_verify` runs registered commands in a temporary workspace copy, but does not disable network or provide container isolation.
-- Archive files are local, unencrypted and may contain tool output. Do not place credentials or secrets in archived tool results.
-- Repository-test checks are auto-trusted heuristically; protect `tests/` and oracle assets in the host/tool sandbox.
-- Model tools cannot approve checks; `approve-checks` is a host RPC intended for the user/UI.
+重要边界：
+
+- `work_verify` 会在临时工作副本中执行已登记命令，但不会禁用网络，也不提供容器隔离；
+- 外置档案保存在本地且未加密，可能包含工具输出；不要把凭据或机密放进被外置的工具结果；
+- 引用 `tests/` 等仓库测试的检查会按启发式自动受信任；宿主/工具沙箱仍需保护测试文件和 oracle；
+- 模型工具不能批准检查；`approve-checks` 是面向用户/界面的宿主 RPC。

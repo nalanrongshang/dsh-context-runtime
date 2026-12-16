@@ -1,15 +1,15 @@
-# Changelog
+# 更新记录
 
 ## 0.2.0-alpha.1 - 2026-12-16
 
-- Check trust lifecycle: existing `tests/` oracle auto-trusted; other model-proposed checks require host/user approval; untrusted checks produce `unverifiable`, not `verified`.
-- Artifact manifests include referenced repository test files.
-- `approve-checks` host RPC and status-capsule approval button.
-- Token-aware working-set budget; deterministic ordering.
-- Context archive deduplication and per-workspace quota.
-- State migration marks legacy checks as `proposed` instead of silently trusted.
-- Tests expanded to 9/9.
+- 检查信任生命周期：已有 `tests/` 等仓库测试自动作为 oracle；其他模型提议检查必须由宿主/用户批准；未信任检查返回 `unverifiable`，不会误报 `verified`；
+- 产物清单包含检查引用的仓库测试文件；
+- 新增 `approve-checks` 宿主 RPC 和状态胶囊中的“确认检查”按钮；
+- 工作集增加 token 预算与确定性排序；
+- 大型工具结果档案支持内容去重和工作区配额；
+- 旧状态中的检查迁移为 `proposed`，不会静默升级为可信；
+- 测试扩展到 9/9。
 
 ## 0.1.0 - 2026-12-16
 
-- Initial installed DSH plugin: work items, dependencies, isolated evidence, context archive/readback, read-only status capsule.
+- 首个 DSH 插件：工作项、依赖失效、隔离证据、上下文外置/回读、只读状态胶囊。

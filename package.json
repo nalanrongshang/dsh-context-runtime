@@ -3,7 +3,7 @@
   "version": "0.2.0-alpha.1",
   "private": true,
   "type": "module",
-  "description": "Work-item validity, dependency-aware evidence, and cache-aware context compilation for DSH agents",
+  "description": "DSH 工作项有效性、可信检查与上下文编译实验性运行时",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
