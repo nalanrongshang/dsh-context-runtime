@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { artifactManifest, artifactPathsForItem, checkFingerprint, requirementVersions, saveState, appendEvent, sha256, nowIso, buildWorkingSet, invalidateDependentsOf } from './store.js';
+import { artifactManifest, artifactPathsForItem, checkFingerprint, requirementVersions, saveState, appendEvent, sha256, nowIso, buildWorkingSet, invalidateDependentsOf, refreshDependencyGraph } from './store.js';
 
 const SKIP_NAMES = new Set(['.git', 'node_modules', '.dsh-context-runtime', '__pycache__', '.pytest_cache', '.DS_Store']);
 function inside(root, target) {
@@ -59,6 +59,7 @@ export function runCheck(check, root) {
 
 export function verifyWorkItems(workspace, state, args = {}, meta = {}, { storageRoot } = {}) {
   if (!state) throw new Error('no task state; call work_plan first');
+  const dependencyGraph = refreshDependencyGraph(workspace, state);
   const requested = Array.isArray(args.workItemIds) && args.workItemIds.length ? new Set(args.workItemIds) : null;
   const targets = state.workItems.filter((item) => !requested || requested.has(item.id));
   if (!targets.length) throw new Error('no workItems selected for verification');

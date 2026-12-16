@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { discoverDependencyGraph } from './dependencies.js';
 
 export const SCHEMA = 'dsh-context-runtime/v1';
 export const DEFAULT_STORAGE_ROOT = path.join(process.env.LOCALAPPDATA || os.homedir(), 'DSH-Context-Runtime');
@@ -68,6 +69,8 @@ export function ensureStateShape(state, workspace) {
   for (const item of state.workItems) {
     item.requirementIds = Array.isArray(item.requirementIds) ? item.requirementIds : [];
     item.dependsOn = Array.isArray(item.dependsOn) ? item.dependsOn : [];
+    item.inferredDependsOn = Array.isArray(item.inferredDependsOn) ? item.inferredDependsOn : [];
+    item.inferredTestPaths = Array.isArray(item.inferredTestPaths) ? item.inferredTestPaths : [];
     item.paths = Array.isArray(item.paths) ? item.paths : [];
     item.checks = Array.isArray(item.checks) ? item.checks.map((check) => {
       if (!check || typeof check !== 'object') return check;
@@ -153,7 +156,7 @@ export function checkReferencedPaths(check) {
   return [];
 }
 export function artifactPathsForItem(root, item) {
-  const paths = new Set(item.paths || []);
+  const paths = new Set([...(item.paths || []), ...(item.inferredTestPaths || [])]);
   for (const check of item.checks || []) {
     for (const rel of checkReferencedPaths(check)) {
       try { if (fs.existsSync(path.resolve(root, rel)) && isRepoTestPath(root, rel)) paths.add(rel); } catch {}
@@ -205,7 +208,7 @@ export function normalizePaths(paths, root) {
   if (!Array.isArray(paths)) throw new Error('paths must be an array');
   return [...new Set(paths.map((p) => normalizeRelative(root, p, 'paths item')))].sort();
 }
-export function checkFingerprint(item) { return sha256(JSON.stringify([item.checks, item.paths, item.requirementIds, item.dependsOn])); }
+export function checkFingerprint(item) { return sha256(JSON.stringify([item.checks, item.paths, item.requirementIds, item.dependsOn, item.inferredDependsOn, item.inferredTestPaths])); }
 export function requirementVersions(state, ids = []) {
   return Object.fromEntries(ids.map((id) => [id, state.requirements.find((r) => r.id === id)?.version || null]));
 }
@@ -258,7 +261,7 @@ function markWorkItemStale(state, workItemId, reason) {
   if (item.status !== 'open') item.status = 'stale';
   item.updatedAt = nowIso();
 }
-function invalidateDependents(state, changedWorkItemIds, reason) {
+function invalidateDependents(state, changedWorkItemIds, reason, inferredMap = null) {
   const queue = [...new Set(changedWorkItemIds)];
   const seen = new Set();
   while (queue.length) {
@@ -266,14 +269,16 @@ function invalidateDependents(state, changedWorkItemIds, reason) {
     if (seen.has(id)) continue;
     seen.add(id);
     for (const item of state.workItems) {
-      if (item.dependsOn.includes(id)) {
+      const explicit = item.dependsOn.includes(id);
+      const inferred = inferredMap?.get(item.id)?.includes(id) || item.inferredDependsOn?.includes(id);
+      if (explicit || inferred) {
         markWorkItemStale(state, item.id, reason);
         queue.push(item.id);
       }
     }
   }
 }
-function invalidateRequirementDependents(state, requirementId, reason) {
+function invalidateRequirementDependents(state, requirementId, reason, inferredMap = null) {
   const changed = [];
   for (const item of state.workItems) {
     if (item.requirementIds.includes(requirementId)) {
@@ -281,7 +286,16 @@ function invalidateRequirementDependents(state, requirementId, reason) {
       changed.push(item.id);
     }
   }
-  invalidateDependents(state, changed, reason);
+  invalidateDependents(state, changed, reason, inferredMap);
+}
+export function refreshDependencyGraph(workspace, state) {
+  const root = canonicalWorkspace(workspace);
+  const graph = discoverDependencyGraph(root, state);
+  for (const item of state.workItems || []) {
+    item.inferredDependsOn = graph.inferredDependsOn.get(item.id) || [];
+    item.inferredTestPaths = graph.inferredTestPaths.get(item.id) || [];
+  }
+  return graph;
 }
 
 export function applyPlan(workspace, state, args = {}, meta = {}, { storageRoot = defaultStorageRoot() } = {}) {
@@ -327,8 +341,6 @@ export function applyPlan(workspace, state, args = {}, meta = {}, { storageRoot 
       }
     }
   }
-  for (const id of changedRequirements) invalidateRequirementDependents(state, id, 'requirement_changed');
-
   const itemInputs = args.workItems === undefined ? [] : args.workItems;
   if (!Array.isArray(itemInputs)) throw new Error('workItems must be an array');
   const idsInInput = new Set(itemInputs.map((x) => x?.id).filter(Boolean));
@@ -394,10 +406,12 @@ export function applyPlan(workspace, state, args = {}, meta = {}, { storageRoot 
       if (!state.workItems.some((x) => x.id === id)) throw new Error(`workItem ${item.id} depends on unknown workItem ${id}`);
     }
   }
-  invalidateDependents(state, changedWorkItems, 'dependency_changed');
+  const dependencyGraph = refreshDependencyGraph(root, state);
+  for (const id of changedRequirements) invalidateRequirementDependents(state, id, 'requirement_changed', dependencyGraph.inferredDependsOn);
+  invalidateDependents(state, changedWorkItems, 'dependency_changed', dependencyGraph.inferredDependsOn);
   state.revision += 1;
   saveState(state, root, { storageRoot });
-  appendEvent(storageRoot, root, 'work_plan_updated', { goal: state.goal, requirements: reqInputs.length, workItems: itemInputs.length, changedRequirements, changedWorkItems });
+  appendEvent(storageRoot, root, 'work_plan_updated', { goal: state.goal, requirements: reqInputs.length, workItems: itemInputs.length, changedRequirements, changedWorkItems, inferredEdges: dependencyGraph.edges.length, inferredTestBindings: dependencyGraph.testBindings.length });
   return { status: 'updated', state, fresh, workingSet: buildWorkingSet(state) };
 }
 
@@ -430,7 +444,8 @@ export function updateWorkItem(workspace, state, args = {}, meta = {}, { storage
       if (req.status !== 'revoked') {
         req.history.push({ version: req.version, text: req.text, revokedAt: nowIso() });
         req.version += 1; req.status = 'revoked'; req.updatedAt = nowIso();
-        invalidateRequirementDependents(state, req.id, 'requirement_revoked');
+        const graph = refreshDependencyGraph(root, state);
+        invalidateRequirementDependents(state, req.id, 'requirement_revoked', graph.inferredDependsOn);
       }
     }
   }
@@ -499,8 +514,12 @@ export function workingStateSummary(workspace, state, { hash = true } = {}) {
     const manifest = hash ? artifactManifest(root, artifactPathsForItem(root, item)) : null;
     const trustedChecks = item.checks.filter((c) => c.trust === 'trusted').length;
     const proposedChecks = item.checks.length - trustedChecks;
-    return { id: item.id, title: item.title, status: item.status, revision: item.revision, requirementIds: item.requirementIds, dependsOn: item.dependsOn, paths: item.paths, checkCount: item.checks.length, trustedChecks, proposedChecks, needsCheckApproval: proposedChecks > 0, unknowns: item.unknowns, evidenceStatus: evidenceStatusFor(state, item, manifest) };
+    return { id: item.id, title: item.title, status: item.status, revision: item.revision, requirementIds: item.requirementIds, dependsOn: item.dependsOn, inferredDependsOn: item.inferredDependsOn || [], inferredTestPaths: item.inferredTestPaths || [], paths: item.paths, checkCount: item.checks.length, trustedChecks, proposedChecks, needsCheckApproval: proposedChecks > 0, unknowns: item.unknowns, evidenceStatus: evidenceStatusFor(state, item, manifest) };
   });
+  const inferredEdges = state.workItems.reduce((sum, item) => sum + (item.inferredDependsOn?.length || 0), 0);
+  const inferredTests = state.workItems.reduce((sum, item) => sum + (item.inferredTestPaths?.length || 0), 0);
+  counts.inferredEdges = inferredEdges;
+  counts.inferredTestBindings = inferredTests;
   return { goal: state.goal, counts, items };
 }
 
@@ -521,7 +540,9 @@ export function buildWorkingSet(state, { maxChars = 1600, maxTokens = 420 } = {}
   lines.push(`工作项：${items.length} 条${items.length > shown.length ? `（优先显示 ${shown.length} 条）` : ''}`);
   for (const item of shown) {
     const reqs = item.requirementIds.length ? ` 需求:${item.requirementIds.join(',')}` : '';
-    const deps = item.dependsOn.length ? ` 依赖:${item.dependsOn.join(',')}` : '';
+    const explicitDeps = item.dependsOn || [];
+    const inferredDeps = (item.inferredDependsOn || []).filter((id) => !explicitDeps.includes(id));
+    const deps = explicitDeps.length || inferredDeps.length ? ` 依赖:${[...explicitDeps, ...inferredDeps].join(',')}${inferredDeps.length ? '(自动)' : ''}` : '';
     const unknown = item.unknowns.length ? ` 未决:${clip(item.unknowns[0], 55)}` : '';
     const unapproved = item.checks.some((c) => c.trust !== 'trusted') ? ' 待确认检查' : '';
     lines.push(`- ${item.id} [${item.status}] ${clip(item.title, 90)}${reqs}${deps}${unapproved}${unknown}`);
@@ -548,4 +569,4 @@ export function buildWorkingSet(state, { maxChars = 1600, maxTokens = 420 } = {}
   return text;
 }
 
-export function invalidateDependentsOf(state, ids, reason) { invalidateDependents(state, ids, reason); }
+export function invalidateDependentsOf(state, ids, reason, inferredMap = null) { invalidateDependents(state, ids, reason, inferredMap); }

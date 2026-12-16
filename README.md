@@ -1,11 +1,11 @@
 # DSH Context Runtime
 
-**版本：0.2.0-alpha.1｜2026-12-16**
+**版本：0.3.0-alpha.1｜2026-12-16**
 
 这是一个面向 DSH 的非记忆运行时插件：它不保存长期用户偏好或项目知识（那由单独的 `dsh-memory` 会话/插件负责），而是负责：
 
 1. **工作项有效性**：维护当前任务的要求、工作项、依赖和未知项；
-2. **变更影响与局部失效**：需求变化时只把相关工作项及其下游依赖标为 `stale`，撤销旧证据；
+2. **变更影响与局部失效**：自动从 JS/TS/Python 相对导入和测试引用中发现工作项依赖，需求变化时把相关工作项及其下游依赖标为 `stale`，撤销旧证据；
 3. **证据执行**：在工作副本中运行已登记的检查，证据绑定工作项修订、要求版本和文件清单哈希；
 4. **上下文编译**：自动向模型注入紧凑工作集，保持稳定前缀；大型工具结果结构化外置为 `ctx_` 引用，可精确回读；
 5. **缓存意识**：工作集输出不含时间戳/随机 ID，稳定排序；工具结果外置和自动读取能减少未缓存输入，但实际成本以 provider usage 为准。
@@ -32,7 +32,7 @@ $dsh = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\
 
 | 工具 | 用途 |
 |---|---|
-| `work_plan` | 建立/更新任务目标、原子要求、工作项、依赖、产物路径、检查、未知项 |
+| `work_plan` | 建立/更新任务目标、原子要求、工作项、显式依赖、产物路径、检查、未知项；运行时还会自动发现本地导入/测试依赖 |
 | `work_update` | 更新工作项状态（open/in_progress/implemented/blocked）、未知项，或撤回要求 |
 | `work_verify` | 在独立临时快照运行检查；只有检查通过且检查已受信任时才把工作项设为 `verified`，否则返回 `unverifiable` |
 | `work_state` | 读取工作集/工作项/证据摘要；`full=true` 读取完整账本 |
@@ -40,9 +40,20 @@ $dsh = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\
 
 模型侧的静态规则会引导它：
 
-- 非平凡任务先用 `work_plan` 维护计划和检查；
+- 非平凡任务先用 `work_plan` 维护计划和检查；用 `paths` 标出工作项自己的产物路径，本地 `import`/`require`/Python 导入会自动补出工作项依赖和测试绑定；
 - 用户改要求时更新/撤回 `requirement`，不能只在回复里口头改；
 - 工作项不能由模型直接设为 `verified`，必须用 `work_verify` 执行检查；检查必须已受信任。
+- 显式 `dependsOn` 仍然是可表达的强依赖；自动依赖来自当前文件树，文件变化会在下一次 `work_plan`/`work_verify` 时刷新。
+
+### 自动依赖发现
+
+对每个工作项的 `paths` 扫描文件内容：
+
+- JS/TS：相对路径 `import ... from`、`require(...)`、动态 `import(...)`；
+- Python：相对导入、`from ... import`、`import ...`；
+- 如果工作项 A 的文件导入了工作项 B 拥有的文件，自动记录 A 依赖 B（`inferredDependsOn`）；
+- 扫描 `tests/`、`test/`、`__tests__/`、`spec/`、`specs/` 中的测试文件；测试导入某个工作项拥有的源码时，自动把该测试文件加入工作项的 `inferredTestPaths` 和产物清单哈希；
+- 自动发现只作为运行时补齐，不覆盖显式 `dependsOn`；动态路径、别名、宏或未解析的跨语言引用仍应显式填写。
 
 ### 检查信任模型
 
@@ -116,14 +127,16 @@ $dsh = Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\
 npm test
 ```
 
-结果：9/9 通过（含 UI bundle、只读状态 RPC、检查信任审批和旧状态迁移）。覆盖：
+结果：11/11 通过（含自动依赖发现、测试绑定、UI bundle、只读状态 RPC、检查信任审批和旧状态迁移）。覆盖：
 
 - 要求变化只使相关工作项与传递依赖变为 `stale`，无关工作项仍 `verified`；
 - 工作项 spec 变化使自身及依赖失效；模型不能直接设置 `verified`；
 - 工作集确定性、有长度上限；
 - 大型文本外置、`grep`/`lines`/分页回读与原文完全一致；
 - 只读状态 RPC 与客户端状态胶囊注册；
-- 仓库测试自动受信任、模型自定义检查必须经宿主批准，旧状态检查默认不信任。
+- 仓库测试自动受信任、模型自定义检查必须经宿主批准，旧状态检查默认不信任；
+- 本地 JS/Python 导入自动推断工作项依赖，需求变化沿自动依赖传播失效；
+- 被工作项源码导入的测试文件进入产物清单，测试文件变化使证据陈旧。
 
 ### 2. 真实 DSH 上下文压缩对照（ces/deepseek-flash）
 
@@ -145,7 +158,13 @@ npm test
 
 原始运行记录默认保存在本机且不纳入公开仓库（`.gitignore` 已忽略 `pilot/runs/`、`experiment/runs/`）；可用 `pilot/Run-Context-Study.ps1` 复现。
 
-### 3. 真实 DSH 工作项与变更失效（ces/deepseek-flash）
+### 3. 真实模型自动依赖传播（ces/deepseek-flash）
+
+`experiment/dependency-live.cjs` 用真实模型创建 W1（`src/a.js`）和 W2（`src/b.js`），显式 `dependsOn` 均为空；运行时从 `src/b.js` 的 `require('./a.js')` 自动得到 `W2.inferredDependsOn=['W1']`，并把 `tests/test-b.cjs` 绑定到 W2 的产物清单。
+
+模型验证 W1/W2 后，第二轮只修改 R1，不改文件、不重新验证；运行时自动把 W1、W2 都标为 `stale`，旧证据 E1/E2 都写入 `invalidatedAt`。这项真实模型试验展示了新增的自动影响传播：**没有手写工作项依赖，也能把下游工作项拉入复验范围。**
+
+### 4. 真实 DSH 工作项与变更失效（ces/deepseek-flash）
 
 `experiment/workstate-live.cjs` 让真实模型完成一个小修复任务：
 
@@ -157,7 +176,7 @@ npm test
 ## 已知边界
 
 - **检查信任仍是工程启发式，不是密码学信任链**：现有仓库测试文件自动受信任并纳入产物哈希；模型自定义检查必须由用户确认。但测试文件本身尚未被硬性阻止修改，独立 oracle 仍需接入 `dsh-acceptance` 或受保护测试来源。
-- **工作项图目前是显式依赖 + 产物路径清单**：还没有从代码符号/测试依赖自动发现完整影响图；依赖填错仍会漏失效。
+- **自动依赖目前覆盖本地相对导入和测试引用**：JS/TS/Python 的静态相对 `import`/`require`/`from` 可推断，但还没有完整符号调用图、动态导入、路径别名或跨语言引用；语义依赖不明时仍需显式 `dependsOn`。
 - **证据失效是工作项级**：比整工作区哈希细，但还不是文件/符号/检查输入级的精确依赖；一个工作项内改动一个文件会使该工作项整个失效。
 - **无并发锁与多写者合并**：当前是本地单活动任务原型；多人/多会话同时编辑同一项目需要事件存储或单写者锁。
 - **没有完整可编辑 UI 面板**：只有只读状态胶囊，工作项的新建/修改/验证通过模型工具完成；旧 `dsh-continuity` 阶段 UI 不作为本插件的一部分启用。
@@ -169,12 +188,15 @@ npm test
 
 - `index.js`：DSH 插件、工具注册、规则/工作集注入、工具结果外置 hook
 - `src/store.js`：状态模型、要求/工作项、依赖失效、产物清单、工作集
+- `src/dependencies.js`：本地 JS/TS/Python 导入与测试引用解析
 - `src/verify.js`：快照复制、检查执行、证据记录
 - `src/archive.js`：外置工具结果、目录索引、精确回读
 - `test/runtime.test.js`、`test/trust.test.js`、`test/api-client.test.js`：单元与接口测试
 - `client.js`：只读运行时状态胶囊
 - `src/runtime-api.js`：状态 RPC
 - `pilot/smoke.mjs`：确定性 DSH 运行时 smoke
+- `pilot/Run-Dependency-Live.ps1`：真实模型自动依赖传播实验包装器
 - `experiment/live.cjs`：真实模型上下文压缩对照
 - `experiment/workstate-live.cjs`：真实模型工作项/变更失效测试（需要 `DSH_HOST_BRIDGE` 指向本地 DSH host adapter）
+- `experiment/dependency-live.cjs`：真实模型自动依赖传播测试（需要 `DSH_HOST_BRIDGE`）
 
