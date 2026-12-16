@@ -15,7 +15,11 @@ export function nowIso() { return new Date().toISOString(); }
 export function canonicalWorkspace(workspace) { return fs.realpathSync.native(path.resolve(workspace)); }
 export function projectKey(root) { return sha256(root.toLowerCase()).slice(0, 24); }
 export function defaultStorageRoot() { return process.env.DSH_CONTEXT_RUNTIME_ROOT || DEFAULT_STORAGE_ROOT; }
-export function projectDir(storageRoot, root) { return path.join(storageRoot, 'projects', projectKey(root)); }
+export function projectDir(storageRoot, root) {
+  let resolved = path.resolve(root);
+  try { resolved = fs.realpathSync.native(resolved); } catch {}
+  return path.join(storageRoot, 'projects', projectKey(resolved));
+}
 export function stateFile(storageRoot, root) { return path.join(projectDir(storageRoot, root), 'state.json'); }
 export function eventsFile(storageRoot, root) { return path.join(projectDir(storageRoot, root), 'events.jsonl'); }
 
